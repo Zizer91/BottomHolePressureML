@@ -144,3 +144,40 @@ def test_forecast_negative_effect_not_counted(project):
     fc = calc.run(project).forecast
     assert fc.rows[1].extra_oil == 0
     assert fc.effect_end_month == 2
+
+
+def test_manual_start_regime(project):
+    d = project.design
+    base = calc.productivity(project)
+    d.start_mode = "manual"
+    # ничего не задано — как расчёт
+    pr = calc.productivity(project)
+    assert pr.q_liq_after == pytest.approx(base.q_liq_after) and pr.manual
+    # задан только Qж: Кпрод из Qж, скин эквивалентный, нефть пропорционально
+    d.start_q_liq = 30.0
+    pr = calc.productivity(project)
+    assert pr.j_after == pytest.approx(30.0 / (204 - 34))
+    assert pr.skin_equivalent
+    lt = pr.ln_term
+    assert pr.j_before * (lt + 0.5) / (lt + pr.skin_after) == pytest.approx(pr.j_after)
+    assert pr.q_oil_after == pytest.approx(11.6 * 30 / 19, rel=1e-6)
+    assert pr.calc_q_liq == pytest.approx(base.q_liq_after)
+    # задан Кпрод — Qж из него
+    d.start_q_liq = None
+    d.start_kprod = 0.2
+    pr = calc.productivity(project)
+    assert pr.q_liq_after == pytest.approx(0.2 * 170)
+    # задан скин — Дюпюи с этим скином, скин идёт и в порты (режим закачки)
+    d.start_kprod = None
+    d.start_skin = -3.0
+    pr = calc.productivity(project)
+    assert pr.skin_after == -3.0 and not pr.skin_equivalent
+    assert pr.j_after == pytest.approx(pr.j_before * (lt + 0.5) / (lt - 3.0))
+    assert all(r.skin_after == -3.0 for r in calc.treated(calc.fracture_results(project)))
+    # всё задано вручную; рассогласование — предупреждение, но значения пользователя
+    d.start_q_liq, d.start_q_oil, d.start_kprod = 40.0, 22.0, 0.1
+    r = calc.run(project)
+    assert (r.prod.q_liq_after, r.prod.q_oil_after, r.prod.j_after, r.prod.skin_after) == (40.0, 22.0, 0.1, -3.0)
+    assert any("не согласуются" in w for w in r.warnings)
+    # прогноз стартует от заданного режима
+    assert r.forecast.rows[0].q_liq == pytest.approx(40.0)

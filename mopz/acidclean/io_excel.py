@@ -67,10 +67,21 @@ FIELDS = [
     ("design", "injectivity", "Приемистость порта до ОПЗ", "м3/сут/атм"),
     ("design", "friction_factor", "Множитель потерь на трение", ""),
     ("design", "gap_minutes", "Пауза между портами на графике", "мин"),
+    ("design", "start_mode", "Запускной режим после ОПЗ (calc — Дюпюи / manual — вручную)", ""),
+    ("design", "start_q_liq", "Qж после ОПЗ (пусто — рассчитать)", "м3/сут"),
+    ("design", "start_q_oil", "Qн после ОПЗ (пусто — из Qж и обводнённости)", "т/сут"),
+    ("design", "start_kprod", "Кпрод после ОПЗ (пусто — рассчитать)", "м3/сут/атм"),
+    ("design", "start_skin", "Скин после ОПЗ (пусто — рассчитать)", ""),
+    ("design", "start_water_cut", "Обводнённость после ОПЗ (пусто — как до ОПЗ)", "%"),
+    ("design", "start_p_bhp", "Рзаб после ОПЗ (пусто — как до ОПЗ)", "атм"),
     ("design", "forecast_mode", "Прогноз (exp — экспонента / table — по таблице)", ""),
     ("design", "forecast_decline", "Темп падения дебита (0 — по истории)", "%/мес"),
     ("design", "forecast_months", "Период прогноза", "мес"),
 ]
+
+# поля, допускающие пустое значение (None)
+OPTIONAL_FIELDS = {("design", "start_q_liq"), ("design", "start_q_oil"), ("design", "start_kprod"),
+                   ("design", "start_skin"), ("design", "start_water_cut"), ("design", "start_p_bhp")}
 
 PORT_HEAD = ["№ муфты", "MD, м", "Xf, м", "H, м", "w, мм", "Проводимость, мД·м",
              "Проницаемость, мД", "Скин после ГРП", "Обрабатывать (да/нет)",
@@ -164,12 +175,14 @@ def import_template(path: str, project: Optional[Project] = None) -> Project:
                 continue
             key = row[3] if len(row) > 3 and row[3] in by_key else None
             sa = by_key.get(key) if key else by_label.get(str(row[0]).strip().lower())
-            if not sa or row[1] is None:
+            if not sa or (row[1] is None and sa not in OPTIONAL_FIELDS):
                 continue
             obj = getattr(p, sa[0])
             cur = getattr(obj, sa[1])
             val = row[1]
-            if isinstance(cur, bool):
+            if sa in OPTIONAL_FIELDS:
+                val = _f(val)
+            elif isinstance(cur, bool):
                 val = str(val).strip().lower() in ("да", "1", "true", "yes")
             elif isinstance(cur, int) and not isinstance(cur, bool):
                 val = int(_f(val) or 0)

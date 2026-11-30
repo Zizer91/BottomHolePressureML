@@ -25,8 +25,9 @@
 """
 from __future__ import annotations
 
+import copy
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import List, Optional, Tuple
 
@@ -172,7 +173,9 @@ def fracture_results(project: Project) -> List[PortResult]:
         denom = 2 * d.pack_porosity * p.height * w
         pen = vac / denom if denom > 0 else 0.0
         frac = min(1.0, pen / p.xf) if p.xf > 0 else 0.0
-        if d.skin_after_mode == "calc":
+        if d.start_mode == "manual" and d.start_skin is not None:
+            s1 = d.start_skin           # скин после ОПЗ задан вручную в запускном режиме
+        elif d.skin_after_mode == "calc":
             s1 = s0 + (p.skin_frac - s0) * frac
         else:
             s1 = d.skin_after
@@ -205,8 +208,16 @@ class ProductivityResult:
     q_liq_after: float
     q_oil_before: float
     q_oil_after: float
-    water_cut: float
-    p_bhp: float
+    water_cut: float              # до ОПЗ
+    p_bhp: float                  # до ОПЗ
+    water_cut_after: float = 0.0
+    p_bhp_after: float = 0.0
+    manual: bool = False          # запускной режим задан пользователем
+    skin_design: float = 0.0      # скин после ОПЗ по дизайну
+    calc_q_liq: float = 0.0       # расчётные (Дюпюи) значения — для справки при ручном вводе
+    calc_q_oil: float = 0.0
+    skin_equivalent: bool = False  # скин после ОПЗ не задан, а пересчитан из дебита/Кпрод
+    notes: List[str] = field(default_factory=list)
 
     @property
     def dq_liq(self):
@@ -245,8 +256,51 @@ def productivity(project: Project, results: Optional[List[PortResult]] = None) -
     j1 = j0 * (lt + s0) / (lt + s1)
     q1 = j1 * dp
     qo1 = reg.q_oil * q1 / reg.q_liq if reg.q_liq > 0 else 0.0
-    return ProductivityResult(lt, s0, s1, j0, j1, reg.q_liq, q1, reg.q_oil, qo1,
-                              reg.water_cut, reg.p_bhp)
+    out = ProductivityResult(lt, s0, s1, j0, j1, reg.q_liq, q1, reg.q_oil, qo1,
+                             reg.water_cut, reg.p_bhp, reg.water_cut, reg.p_bhp, False, s1, q1, qo1)
+    d = project.design
+    if d.start_mode != "manual":
+        return out
+
+    # Запускной режим задан пользователем: любое из Qж, Qн, Кпрод, скин; пустые — из заданных
+    calc_project = copy.copy(project)
+    calc_project.design = replace(d, start_mode="calc")
+    base = productivity(calc_project)
+    wc1 = d.start_water_cut if d.start_water_cut is not None else reg.water_cut
+    pb1 = d.start_p_bhp if d.start_p_bhp is not None else reg.p_bhp
+    dp1 = res.p_res - pb1
+    q_set, j_set, s_set, qo_set = d.start_q_liq, d.start_kprod, d.start_skin, d.start_q_oil
+    if j_set is not None:
+        j1 = j_set
+    elif q_set is not None:
+        j1 = q_set / dp1
+    elif s_set is not None:
+        j1 = j0 * (lt + s0) / (lt + s_set)
+    else:
+        j1 = base.j_after
+    ql1 = q_set if q_set is not None else j1 * dp1
+    s_eq = (lt + s0) * j0 / j1 - lt if j1 > 0 else s0
+    if qo_set is not None:
+        qo1 = qo_set
+    else:
+        sh0 = oil_share(reg.water_cut, res.oil_density, res.water_density)
+        k = (reg.q_oil / reg.q_liq / sh0) if reg.q_liq > 0 and sh0 > 0 else 1.0
+        qo1 = ql1 * oil_share(wc1, res.oil_density, res.water_density) * k
+    notes = []
+    if q_set is not None and j_set is not None and q_set > 0 and abs(q_set - j_set * dp1) / q_set > 0.05:
+        notes.append(f"Заданные Qж {q_set:g} м3/сут и Кпрод {j_set:g} м3/сут/атм не согласуются: "
+                     f"Кпрод × (Рпл − Рзаб) = {j_set * dp1:.1f} м3/сут")
+    if s_set is not None and (q_set is not None or j_set is not None) and abs(s_eq - s_set) > 0.3:
+        notes.append(f"Заданный скин {s_set:+.1f} не согласуется с заданным дебитом/Кпрод "
+                     f"(по формуле Дюпюи им соответствует скин {s_eq:+.1f})")
+    out.q_liq_after, out.q_oil_after, out.j_after = ql1, qo1, j1
+    out.water_cut_after, out.p_bhp_after = wc1, pb1
+    out.skin_after = s_set if s_set is not None else s_eq
+    out.skin_equivalent = s_set is None
+    out.manual = True
+    out.calc_q_liq, out.calc_q_oil = base.q_liq_after, base.q_oil_after
+    out.notes = notes
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -404,10 +458,10 @@ def forecast(project: Project, prod: ProductivityResult, points=None) -> Forecas
     table = sorted(project.forecast_table, key=lambda r: r.month)
     if d.forecast_mode == "table" and table:
         fc = Forecast(dec, src, mode="table")
-        share0 = oil_share(prod.water_cut, res.oil_density, res.water_density)
+        share0 = oil_share(prod.water_cut_after, res.oil_density, res.water_density)
         k_oil = (prod.q_oil_after / prod.q_liq_after / share0) if prod.q_liq_after and share0 else 1.0
-        dp0 = res.p_res - prod.p_bhp
-        wc, pb = prod.water_cut, prod.p_bhp
+        dp0 = res.p_res - prod.p_bhp_after
+        wc, pb = prod.water_cut_after, prod.p_bhp_after
         for row in table:
             wc = row.water_cut if row.water_cut is not None else wc
             pb = row.p_bhp if row.p_bhp is not None else pb
@@ -425,7 +479,7 @@ def forecast(project: Project, prod: ProductivityResult, points=None) -> Forecas
         qo = prod.q_oil_after * f_end
         qob = prod.q_oil_before * f_end
         extra = (prod.q_oil_after - prod.q_oil_before) * f_mid * DAYS_IN_MONTH
-        fc.rows.append(ForecastRow(m, ql, qo, prod.water_cut, prod.p_bhp, qob, extra))
+        fc.rows.append(ForecastRow(m, ql, qo, prod.water_cut_after, prod.p_bhp_after, qob, extra))
     return fc
 
 
@@ -637,6 +691,17 @@ def validate(project: Project) -> List[str]:
         errs.append("Не задан расход закачки")
     if project.construction.tubing_id <= 0:
         errs.append("Не задан внутренний диаметр НКТ")
+    d = project.design
+    if d.start_mode == "manual":
+        for val, name in ((d.start_q_liq, "дебит жидкости"), (d.start_q_oil, "дебит нефти"),
+                          (d.start_kprod, "Кпрод")):
+            if val is not None and val <= 0:
+                errs.append(f"Запускной режим: {name} после ОПЗ должен быть больше 0")
+        pb1 = d.start_p_bhp if d.start_p_bhp is not None else g.p_bhp
+        if r.p_res > 0 and pb1 >= r.p_res:
+            errs.append("Запускной режим: забойное давление после ОПЗ должно быть меньше пластового")
+        if d.start_water_cut is not None and not 0 <= d.start_water_cut < 100:
+            errs.append("Запускной режим: обводнённость после ОПЗ должна быть от 0 до 100 %")
     if project.design.forecast_mode == "table":
         if not project.forecast_table:
             errs.append("Прогноз «по таблице»: таблица прогноза пуста (заполните её или нажмите "
@@ -660,7 +725,7 @@ def run(project: Project) -> CalcResult:
     fc = forecast(project, prod, hist)
     plan = injection_plan(project, ports)
     pump = simulate_pumping(project, ports)
-    warns = []
+    warns = list(prod.notes)
     c = project.construction
     for r, vt in zip(treated(ports), pump.tubing_volumes):
         if r.flush_volume < vt:

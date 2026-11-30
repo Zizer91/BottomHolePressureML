@@ -123,6 +123,14 @@ class Design:
     injectivity: float = 4.3       # м3/сут/атм, приемистость порта до ОПЗ (уточнить тестом)
     friction_factor: float = 1.0   # множитель потерь на трение (понизитель трения < 1)
     gap_minutes: float = 0.0       # мин, пауза между портами на графике
+    start_mode: str = "calc"       # запускной режим после ОПЗ: "calc" — Дюпюи, "manual" — задан
+    # режим "manual": любое из полей можно задать, пустые рассчитываются из заданных
+    start_q_liq: Optional[float] = None      # м3/сут
+    start_q_oil: Optional[float] = None      # т/сут, пусто — из Qж и обводнённости
+    start_kprod: Optional[float] = None      # м3/сут/атм
+    start_skin: Optional[float] = None       # скин после ОПЗ
+    start_water_cut: Optional[float] = None  # %, пусто — как до ОПЗ
+    start_p_bhp: Optional[float] = None      # атм, пусто — как до ОПЗ
     forecast_mode: str = "exp"     # "exp" — экспонента, "table" — по таблице прогноза
     forecast_decline: float = 0.0  # %/мес, темп падения; 0 — оценить по истории
     forecast_months: int = 12

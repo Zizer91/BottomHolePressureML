@@ -28,12 +28,17 @@ CHOICES = {
     ("design", "skin_after_mode"): [("fixed", "Задан (по умолчанию −2)"),
                                     ("calc", "Расчёт по доле промытой трещины")],
     ("design", "forecast_mode"): [("exp", "Экспонента (темп падения)"), ("table", "По таблице (задаёт пользователь)")],
+    ("design", "start_mode"): [("calc", "Расчёт (формула Дюпюи)"), ("manual", "Задать вручную")],
 }
+START_FIELDS = [("design", "start_mode"), ("design", "start_q_liq"), ("design", "start_q_oil"),
+                ("design", "start_kprod"), ("design", "start_skin"),
+                ("design", "start_water_cut"), ("design", "start_p_bhp")]
 # переключатель -> {значение: поля, активные только при этом значении}
 DEPENDS = {
     ("design", "acid_mode"): {"fixed": [("design", "acid_volume")], "pore": [("design", "pore_fraction")]},
     ("design", "skin_after_mode"): {"fixed": [("design", "skin_after")], "calc": []},
     ("design", "forecast_mode"): {"exp": [("design", "forecast_months")], "table": []},
+    ("design", "start_mode"): {"calc": [], "manual": START_FIELDS[1:]},
 }
 FORECAST_FIELDS = [("design", "forecast_mode"), ("design", "forecast_decline"), ("design", "forecast_months")]
 
@@ -313,6 +318,9 @@ class MainWindow(QMainWindow):
         else:
             ed = QLineEdit()
             label = label.split(" (режим")[0]
+            if " (пусто" in label:
+                label, hint = label.split(" (", 1)
+                ed.setPlaceholderText(hint.rstrip(")"))
         form.addRow(f"{label}{', ' + unit if unit else ''}:", ed)
         self.fields[(s, attr)] = ed
         return ed
@@ -324,7 +332,7 @@ class MainWindow(QMainWindow):
             box = QGroupBox(title)
             form = QFormLayout(box)
             for s, attr, label, unit in io_excel.FIELDS:
-                if s == sec and (s, attr) not in FORECAST_FIELDS:
+                if s == sec and (s, attr) not in FORECAST_FIELDS + START_FIELDS:
                     self._add_field(form, s, attr)
             lay.addWidget(box)
         lay.addStretch()
@@ -337,6 +345,20 @@ class MainWindow(QMainWindow):
         sp = QSplitter()
         left = QWidget()
         ll = QVBoxLayout(left)
+        sbox = QGroupBox("Запускной режим после ОПЗ")
+        sform = QFormLayout(sbox)
+        for s, attr in START_FIELDS:
+            self._add_field(sform, s, attr)
+        self.start_info = QLabel("")
+        self.start_info.setWordWrap(True)
+        self.start_info.setStyleSheet("color:#555")
+        b_start = QPushButton("Подставить расчётные значения")
+        b_start.setToolTip("Подставить Qж и Qн по формуле Дюпюи и включить ручной режим; "
+                           "Кпрод и скин пересчитаются из Qж")
+        b_start.clicked.connect(self.fill_start_from_calc)
+        sform.addRow(self.start_info)
+        sform.addRow(b_start)
+        ll.addWidget(sbox)
         box = QGroupBox("Способ прогноза")
         form = QFormLayout(box)
         for s, attr in FORECAST_FIELDS:
@@ -399,6 +421,25 @@ class MainWindow(QMainWindow):
                                       "Используется только в режиме «Скин после ОПЗ: расчёт по доле промытой трещины»")
         self.fc_table.set_enabled(self.fields[("design", "forecast_mode")].currentData() == "table")
 
+    def fill_start_from_calc(self):
+        def go():
+            p = self.collect()
+            mode = p.design.start_mode
+            p.design.start_mode = "calc"
+            try:
+                pr = calc.productivity(p)
+            finally:
+                p.design.start_mode = mode
+            vals = {"start_q_liq": round(pr.q_liq_after, 1), "start_q_oil": round(pr.q_oil_after, 2)}
+            for attr, v in vals.items():
+                self.fields[("design", attr)].setText(_fmt(float(v)))
+            for attr in ("start_kprod", "start_skin", "start_water_cut", "start_p_bhp"):
+                self.fields[("design", attr)].clear()
+            box = self.fields[("design", "start_mode")]
+            box.setCurrentIndex(box.findData("manual"))
+            self._fc_timer.start()
+        self._guard(go)
+
     def fill_forecast_exp(self):
         def go():
             p = self.collect()
@@ -417,6 +458,12 @@ class MainWindow(QMainWindow):
             p = self.collect()
             r = calc.run(p)
             fig = charts.forecast_chart(r)
+            pr = r.prod
+            self.start_info.setText(
+                f"Расчёт по Дюпюи: Qж {pr.calc_q_liq:.1f} м3/сут, Qн {pr.calc_q_oil:.2f} т/сут."
+                + (f" Итог: Qж {pr.q_liq_after:.1f}, Qн {pr.q_oil_after:.2f}, Кпрод {pr.j_after:.3f}, "
+                   f"скин {pr.skin_after:+.1f}{' (экв.)' if pr.skin_equivalent else ''}." if pr.manual else "")
+                + "".join(f"\n⚠ {n}" for n in pr.notes))
             self.fc_msg.setText(f"Доп. добыча нефти за {len(r.forecast.rows)} мес.: "
                                 f"{r.forecast.extra_oil_total:.0f} т")
         except Exception as e:
@@ -540,7 +587,9 @@ class MainWindow(QMainWindow):
                 continue
             text = ed.text()
             try:
-                if isinstance(cur, bool):
+                if (s, attr) in io_excel.OPTIONAL_FIELDS:
+                    setattr(obj, attr, _num(text))
+                elif isinstance(cur, bool):
                     setattr(obj, attr, text.strip().lower() in ("да", "1", "true"))
                 elif isinstance(cur, int):
                     setattr(obj, attr, int(_num(text) or 0))

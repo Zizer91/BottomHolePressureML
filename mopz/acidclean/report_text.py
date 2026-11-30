@@ -38,12 +38,25 @@ def introduction(p: Project, r: CalcResult) -> List[str]:
         "исследований.",
         "Объёмы кислотной композиции рассчитаны с учётом фактической закреплённой трещины ГРП "
         "каждой стадии (полудлина, высота, ширина, пористость пропантной пачки).",
-        "Ожидаемые запускные параметры рассчитаны по формуле Дюпюи, нормированной на фактический "
-        f"режим работы скважины. Скин-фактор до ОПЗ: {r.prod.skin_before:+.1f} "
-        f"({p.regime.skin_source}).",
-        f"Принято, что обводнённость не изменится, забойное давление останется {f(p.regime.p_bhp, 0)} атм. "
+        start_text(p, r),
         f"Скважина заполнена до устья технической жидкостью плотностью {f(d.flush_density)} г/см3.",
     ]
+
+
+def start_text(p: Project, r: CalcResult) -> str:
+    pr = r.prod
+    if pr.manual:
+        return (f"Ожидаемые запускные параметры после ОПЗ заданы пользователем: дебит жидкости "
+                f"{f(pr.q_liq_after, 1)} м3/сут, дебит нефти {f(pr.q_oil_after, 2)} т/сут, обводнённость "
+                f"{f(pr.water_cut_after, 1)} %, забойное давление {f(pr.p_bhp_after, 0)} атм (расчёт по формуле "
+                f"Дюпюи давал {f(pr.calc_q_liq, 1)} м3/сут и {f(pr.calc_q_oil, 2)} т/сут), коэффициент "
+                f"продуктивности {f(pr.j_after, 3)} м3/сут/атм. Скин-фактор до ОПЗ: {pr.skin_before:+.1f} "
+                f"({p.regime.skin_source}); " +
+                (f"эквивалентный скин после ОПЗ, соответствующий заданному режиму, {pr.skin_after:+.1f}."
+                 if pr.skin_equivalent else f"скин после ОПЗ задан: {pr.skin_after:+.1f}."))
+    return ("Ожидаемые запускные параметры рассчитаны по формуле Дюпюи, нормированной на фактический "
+            f"режим работы скважины. Скин-фактор до ОПЗ: {pr.skin_before:+.1f} ({p.regime.skin_source}). "
+            f"Принято, что обводнённость не изменится, забойное давление останется {f(p.regime.p_bhp, 0)} атм.")
 
 
 def table_construction(p: Project, r: CalcResult) -> List[Tuple[str, str, str]]:
@@ -119,11 +132,13 @@ def table_results(r: CalcResult):
     rows = [
         ["Дебит жидкости, м3/сут", f(pr.q_liq_before, 1), f(pr.q_liq_after, 1), f(pr.dq_liq, 1)],
         ["Дебит нефти, т/сут", f(pr.q_oil_before, 2), f(pr.q_oil_after, 2), f(pr.dq_oil, 2)],
-        ["Обводнённость, %", f(pr.water_cut, 1), f(pr.water_cut, 1), "0"],
-        ["Забойное давление, атм", f(pr.p_bhp, 0), f(pr.p_bhp, 0), "0"],
+        ["Обводнённость, %", f(pr.water_cut, 1), f(pr.water_cut_after, 1),
+         f(pr.water_cut_after - pr.water_cut, 1)],
+        ["Забойное давление, атм", f(pr.p_bhp, 0), f(pr.p_bhp_after, 0), f(pr.p_bhp_after - pr.p_bhp, 0)],
         ["Коэффициент продуктивности, м3/сут/атм", f(pr.j_before, 3), f(pr.j_after, 3),
          f(pr.j_after - pr.j_before, 3)],
-        ["Скин-фактор", f(pr.skin_before, 1), f(pr.skin_after, 1), f(pr.dskin, 1)],
+        ["Скин-фактор (эквивалентный)" if pr.skin_equivalent else "Скин-фактор", f(pr.skin_before, 1),
+         f(pr.skin_after, 1), f(pr.dskin, 1)],
         ["Дополнительная добыча нефти за 1 год, т", "", f(r.forecast.extra_oil_total, 0), ""],
     ]
     return head, rows
@@ -171,6 +186,7 @@ def conclusions(p: Project, r: CalcResult) -> List[str]:
         f"муф{'ту' if len(tr) == 1 else 'ты' if len(tr) < 5 else 'т'} ГРП с продавкой "
         f"{p.design.flush_name.lower()} при расходе {f(p.design.rate)} м3/мин. Глубина проникновения "
         f"ГКС по закреплённой трещине составит {min(pens):.0f}–{max(pens):.0f} м.",
+        ("Запускной режим задан пользователем. " if pr.manual else "") +
         f"Ожидаемый эффект: дебит жидкости {f(pr.q_liq_before, 1)} → {f(pr.q_liq_after, 1)} м3/сут, "
         f"дебит нефти {f(pr.q_oil_before, 2)} → {f(pr.q_oil_after, 2)} т/сут, скин-фактор "
         f"{pr.skin_before:+.1f} → {pr.skin_after:+.1f}, Кпрод {f(pr.j_before, 3)} → {f(pr.j_after, 3)} м3/сут/атм.",
